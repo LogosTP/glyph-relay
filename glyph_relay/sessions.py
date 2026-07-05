@@ -411,7 +411,7 @@ class SessionManager:
             await self.unregister(tok)
         return len(victims)
 
-    async def unregister(self, token):
+    async def unregister(self, token, *, drop_held=True):
         handle = self._handles.get(token)
         if handle is None or handle.is_bootstrap:
             return False
@@ -425,10 +425,13 @@ class SessionManager:
         # callable notifier (no ``forget``) so self-host / test doubles still work.
         if self.push_notifier is not None and hasattr(self.push_notifier, "forget"):
             self.push_notifier.forget(getattr(sess, "tenant_id", None), token)
-        if self.held_store is not None:
+        if self.held_store is not None and drop_held:
             self.held_store.delete(token)
         return True
 
     async def close_all(self):
+        # Graceful shutdown (SIGINT/SIGTERM) must preserve held-session rows so they can
+        # be revived on the next boot (spec §6.1's whole point) — only
+        # revocation/purge/explicit-logout should delete a persisted held row.
         for token in list(self._sessions):
-            await self.unregister(token)
+            await self.unregister(token, drop_held=False)

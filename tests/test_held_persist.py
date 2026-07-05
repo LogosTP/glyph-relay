@@ -74,6 +74,12 @@ class TestHeldPersist(unittest.IsolatedAsyncioTestCase):
         await mgr.unregister(tok)
         self.assertEqual(self.store.all(), [])
 
+    async def test_close_all_preserves_held_row(self):
+        mgr = self._mgr()
+        await mgr.create_user_session("e", "p", "c", hold=True)
+        await mgr.close_all()
+        self.assertEqual(len(self.store.all()), 1)   # survives shutdown → revivable
+
 
 if __name__ == "__main__":
     unittest.main()
