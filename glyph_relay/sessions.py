@@ -199,7 +199,8 @@ class SessionHandle:
 class SessionManager:
     def __init__(self, *, host, port, use_tls=True, ca_file=None, max_user_sessions=20,
                  idle_ttl=None, enroll_registry=None, max_sessions_per_tenant=None,
-                 history=None, push_notifier=None):
+                 history=None, push_notifier=None,
+                 held_store=None, creds_key=None, target_allowlist=None, target_ports=None):
         self.host = host
         self.port = port
         self.use_tls = use_tls
@@ -217,6 +218,14 @@ class SessionManager:
         # Push-trigger notifier (§4.2.1), threaded into each session's Hub. None =
         # feature off (self-host / hosted-without-push), unchanged.
         self.push_notifier = push_notifier
+        # spec §6.1/§6.2: durable held-session index + creds obfuscation key. Both None ⇒
+        # RAM-only hold (self-host without RELAY_HELD_DB / RELAY_CREDS_KEY), unchanged.
+        self.held_store = held_store
+        self.creds_key = creds_key
+        # SSRF policy needed by revive_held (Task 6), which re-validates targets with no
+        # request in hand. Thread the SAME values RelayServer/Relay uses for POST /session.
+        self.target_allowlist = target_allowlist
+        self.target_ports = target_ports
         self._bootstrap_token = None
         self._handles = {}            # token -> SessionHandle
         self._sessions = {}           # token -> UserSession (user sessions only)
@@ -336,6 +345,17 @@ class SessionManager:
                 # cancel still propagates and ends the loop here.
                 pass
 
+    def _persist_held(self, token, tenant_id, target, email, password, character, created_at):
+        if self.held_store is None or self.creds_key is None:
+            return                       # RAM-only hold
+        import json as _json
+        from . import credbox
+        blob = credbox.seal(
+            _json.dumps({"email": email, "character": character,
+                        "password": password}).encode("utf-8"),
+            self.creds_key)
+        self.held_store.put(token, tenant_id, target, blob, created_at)
+
     async def create_user_session(self, email, password, character, *,
                                   tenant_id=None, target=None, connect_host=None,
                                   enrollment_id=None, hold=False, now=None):
@@ -377,6 +397,9 @@ class SessionManager:
         # on revocation. Open-mode sessions (no registry) pass None and stay unbound.
         if enrollment_id is not None:
             self._enrollments[token] = enrollment_id
+        if hold:
+            self._persist_held(token, tenant_id, target, email, password, character,
+                               sess.created_at)
         return token
 
     async def reap_tenant(self, tenant_id):
@@ -402,6 +425,8 @@ class SessionManager:
         # callable notifier (no ``forget``) so self-host / test doubles still work.
         if self.push_notifier is not None and hasattr(self.push_notifier, "forget"):
             self.push_notifier.forget(getattr(sess, "tenant_id", None), token)
+        if self.held_store is not None:
+            self.held_store.delete(token)
         return True
 
     async def close_all(self):

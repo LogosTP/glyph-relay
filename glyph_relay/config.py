@@ -67,12 +67,20 @@ def build_relay(mode, env):
                 env["RELAY_NOTIFY_URL"], env["RELAY_NOTIFY_SECRET"],
                 rate=_int(env, "RELAY_NOTIFY_RATE", 120),
                 window=float(env.get("RELAY_NOTIFY_WINDOW", "60")))
+        # Durable held-session index (§6.1) + creds obfuscation key (§6.2): only when
+        # RELAY_HELD_DB is set. Unset ⇒ held_store stays None ⇒ RAM-only hold, unchanged.
+        held_store = None
+        if env.get("RELAY_HELD_DB"):
+            from .held import HeldSessionStore
+            held_store = HeldSessionStore(env["RELAY_HELD_DB"])
         manager = SessionManager(
             host=env.get("MUD_HOST", "-"), port=_int(env, "MUD_PORT", 0),
             use_tls=_flag(env, "MUD_TLS", True),
             max_user_sessions=_int(env, "MAX_SESSIONS", 200),
             max_sessions_per_tenant=_int(env, "MAX_PER_TENANT", 5),
-            idle_ttl=idle_ttl, history=history, push_notifier=push_notifier)
+            idle_ttl=idle_ttl, history=history, push_notifier=push_notifier,
+            held_store=held_store, creds_key=env.get("RELAY_CREDS_KEY"),
+            target_allowlist=allowlist, target_ports=target_ports)
         return Relay(
             manager=manager, host=relay_host, port=relay_port,
             authenticator=BrokerTokenAuth(keys, denylist),
