@@ -415,11 +415,19 @@ class SessionManager:
 
     async def reap_tenant(self, tenant_id):
         """Close + unregister every live session owned by ``tenant_id`` (admin revoke,
-        §3.5). Returns the number reaped. Bootstrap is exempt (never in ``_sessions``)."""
+        §3.5). Returns the number reaped. Bootstrap is exempt (never in ``_sessions``).
+
+        Also purges every held-session row for this tenant in the durable store,
+        live or not: ``revive_held`` can leave a tenant's rows un-revived (e.g. it
+        stops at the global cap before reaching them), and those rows are NOT tied
+        to any live session in ``_sessions`` -- the teardown loop above would miss
+        them, letting a revoked tenant's held session come back on the next reboot."""
         victims = [tok for tok, s in self._sessions.items()
                    if getattr(s, "tenant_id", None) == tenant_id]
         for tok in victims:
             await self.unregister(tok)
+        if self.held_store is not None:
+            self.held_store.delete_tenant(tenant_id)
         return len(victims)
 
     async def unregister(self, token, *, drop_held=True):
@@ -447,9 +455,12 @@ class SessionManager:
         for token in list(self._sessions):
             await self.unregister(token, drop_held=False)
 
-    async def revive_held(self, now=None, resolver=None):
+    async def revive_held(self, resolver=None):
         """Rebuild held sessions from the store on boot (spec §6.1). Returns the count
-        revived. A row that fails decode or the SSRF allowlist is skipped AND dropped."""
+        revived. A row that fails decode or the SSRF allowlist is skipped AND dropped.
+        Any other unexpected error processing a row (e.g. a transient I/O error) skips
+        that row WITHOUT dropping it, and never aborts the rest of the revive -- one
+        bad row must not keep every other held session down until the next reboot."""
         if self.held_store is None or self.creds_key is None:
             return 0
         import json as _json
@@ -458,44 +469,50 @@ class SessionManager:
         loop = asyncio.get_running_loop()
         revived = 0
         for row in self.held_store.all():
-            plaintext = credbox.open(row["creds_blob"], self.creds_key)
-            if plaintext is None:
-                self.held_store.delete(row["session_key"])
-                continue
             try:
-                creds = _json.loads(plaintext.decode("utf-8"))
-                email = creds["email"]; password = creds["password"]
-                character = creds["character"]
-            except (ValueError, KeyError):
-                self.held_store.delete(row["session_key"])
-                continue
-            target = row["target"]
-            host, port, use_tls, ca_data, connect_host = \
-                self.host, self.port, self.use_tls, None, None
-            if target is not None:
-                pinned = await loop.run_in_executor(
-                    None, lambda t=target: is_allowed_target(
-                        t["host"], t["port"], resolver=resolver,
-                        allowlist=self.target_allowlist, ports=self.target_ports))
-                if pinned is None:
-                    self.held_store.delete(row["session_key"])   # no longer allowed
+                plaintext = credbox.open(row["creds_blob"], self.creds_key)
+                if plaintext is None:
+                    self.held_store.delete(row["session_key"])
                     continue
-                host = target["host"]; port = int(target["port"])
-                use_tls = bool(target["tls"]); ca_data = target.get("ca")
-                connect_host = pinned
-            if self.count_user_sessions() >= self.max_user_sessions:
-                break                       # respect the global cap
-            token = row["session_key"]
-            sess = UserSession(host=host, port=port, email=email, password=password,
-                               character=character, use_tls=use_tls, ca_file=self.ca_file,
-                               ca_data=ca_data, connect_host=connect_host,
-                               history=self.history, tenant_id=row["tenant_id"],
-                               session_key=token, push_notifier=self.push_notifier,
-                               held=True)
-            sess.created_at = row["created_at"]
-            await sess.start()
-            self._sessions[token] = sess
-            self._handles[token] = SessionHandle(sess.hub, sess.submit,
-                                                 close=sess.close, is_bootstrap=False)
-            revived += 1
+                try:
+                    creds = _json.loads(plaintext.decode("utf-8"))
+                    email = creds["email"]; password = creds["password"]
+                    character = creds["character"]
+                except (ValueError, KeyError):
+                    self.held_store.delete(row["session_key"])
+                    continue
+                target = row["target"]
+                host, port, use_tls, ca_data, connect_host = \
+                    self.host, self.port, self.use_tls, None, None
+                if target is not None:
+                    pinned = await loop.run_in_executor(
+                        None, lambda t=target: is_allowed_target(
+                            t["host"], t["port"], resolver=resolver,
+                            allowlist=self.target_allowlist, ports=self.target_ports))
+                    if pinned is None:
+                        self.held_store.delete(row["session_key"])   # no longer allowed
+                        continue
+                    host = target["host"]; port = int(target["port"])
+                    use_tls = bool(target["tls"]); ca_data = target.get("ca")
+                    connect_host = pinned
+                if self.count_user_sessions() >= self.max_user_sessions:
+                    break                       # respect the global cap
+                token = row["session_key"]
+                sess = UserSession(host=host, port=port, email=email, password=password,
+                                   character=character, use_tls=use_tls, ca_file=self.ca_file,
+                                   ca_data=ca_data, connect_host=connect_host,
+                                   history=self.history, tenant_id=row["tenant_id"],
+                                   session_key=token, push_notifier=self.push_notifier,
+                                   held=True)
+                sess.created_at = row["created_at"]
+                await sess.start()
+                self._sessions[token] = sess
+                self._handles[token] = SessionHandle(sess.hub, sess.submit,
+                                                     close=sess.close, is_bootstrap=False)
+                revived += 1
+            except Exception:
+                # Unexpected error (not a decode/allowlist failure, both already handled
+                # and deleted above) -- skip this row only, leave it in the store for
+                # the next revive attempt, and keep reviving the rest.
+                continue
         return revived

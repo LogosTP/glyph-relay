@@ -80,6 +80,17 @@ class TestHeldPersist(unittest.IsolatedAsyncioTestCase):
         await mgr.close_all()
         self.assertEqual(len(self.store.all()), 1)   # survives shutdown → revivable
 
+    async def test_reap_tenant_purges_orphaned_held_row(self):
+        # A held row can outlive its live session (e.g. revive_held broke on the
+        # global cap before reaching it) -- admin revoke must still purge it, or a
+        # revoked tenant's held session comes back on the next reboot.
+        mgr = self._mgr()
+        self.store.put("orphan-sk", "t-gone", {"host": "m", "port": 4000, "tls": True},
+                       b"blob", 1.0)
+        n = await mgr.reap_tenant("t-gone")
+        self.assertEqual(n, 0)                        # no LIVE session for this tenant
+        self.assertEqual(self.store.all(), [])         # but the orphaned row is purged
+
 
 if __name__ == "__main__":
     unittest.main()
