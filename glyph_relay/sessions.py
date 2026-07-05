@@ -19,6 +19,7 @@ from .hub import Hub
 from .negotiator import Negotiator
 from .structured import structured_events
 from .login import LoginFlow, default_login_steps, HEALTHY_SESSION_SECONDS
+from .loginbreaker import LoginBreaker
 
 
 def _scrub_structured(secrets, obj):
@@ -71,6 +72,7 @@ class UserSession:
         self._steps = default_login_steps(email, password, character)
         self._secrets = {s.value for s in self._steps if s.secret and s.value}
         self._login = LoginFlow(self._steps)
+        self._breaker = LoginBreaker()
         self._connected = False
         self._conn = None
         self.outbound = None          # created in start() (loop-binding rule)
@@ -141,6 +143,15 @@ class UserSession:
                 if self._connected:
                     self._connected = False
                     self.hub.publish("status", {"state": "disconnected"})
+            # spec §6.1: auto-relogin circuit-breaker. Only sessions that actually
+            # connected AND have credentials to send are subject to it — a down MUD (never
+            # connected) or a no-login session (no secret) must NOT trip it.
+            if connected_at is not None and self._secrets:
+                logged_in = self._login is not None and self._login.password_sent
+                self._breaker.record(logged_in=logged_in)
+                if self._breaker.paused:
+                    self.hub.publish("status", {"state": "login_paused"})
+                    return
             if not self.reconnect:
                 return
             if connected_at is not None and (loop.time() - connected_at) >= HEALTHY_SESSION_SECONDS:
