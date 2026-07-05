@@ -1,4 +1,3 @@
-# tests/test_supervise_breaker.py
 # SPDX-License-Identifier: Elastic-2.0
 """Integration coverage for the spec §6.1 circuit-breaker wiring inside
 UserSession._supervise itself. test_loginbreaker.py only exercises the pure
