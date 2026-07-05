@@ -45,7 +45,7 @@ class UserSession:
                  use_tls=True, ca_file=None, ca_data=None, backlog=500,
                  term_width=120, term_height=40, reconnect=True,
                  connect_host=None, history=None, tenant_id=None, session_key=None,
-                 push_notifier=None):
+                 push_notifier=None, held=False):
         self.host = host
         self.port = port
         self.email = email
@@ -64,6 +64,7 @@ class UserSession:
         # their defaults: tenant_id=None, history=None -> a RAM-only Hub, unchanged.
         self.tenant_id = tenant_id
         self.session_key = session_key
+        self.held = held  # spec §6.1: exempt from idle reaping
         self.created_at = None        # wall-clock epoch, set by the manager at mint
         self.hub = Hub(backlog, sink=history, tenant_id=tenant_id, session_key=session_key,
                        notifier=push_notifier)
@@ -297,6 +298,8 @@ class SessionManager:
             sess = self._sessions.get(token)   # re-fetch: a prior await may have removed it
             if sess is None:
                 continue
+            if getattr(sess, "held", False):
+                continue            # spec §6.1: held sessions survive app-close
             if sess.last_active is not None and (now - sess.last_active) > self.idle_ttl:
                 await self.unregister(token)
 
@@ -335,7 +338,7 @@ class SessionManager:
 
     async def create_user_session(self, email, password, character, *,
                                   tenant_id=None, target=None, connect_host=None,
-                                  enrollment_id=None, now=None):
+                                  enrollment_id=None, hold=False, now=None):
         """Mint a per-user session. ``email``/``password``/``character`` stay the
         first three positional args (self-host call sites unchanged). ``target`` is an
         optional ``{host, port, tls, ca?}`` per-server override (§2.1); ``connect_host``
@@ -364,7 +367,7 @@ class SessionManager:
                            use_tls=use_tls, ca_file=self.ca_file, ca_data=ca_data,
                            connect_host=connect_host, history=self.history,
                            tenant_id=tenant_id, session_key=token,
-                           push_notifier=self.push_notifier)
+                           push_notifier=self.push_notifier, held=hold)
         sess.created_at = now if now is not None else time.time()
         await sess.start()
         self._sessions[token] = sess
