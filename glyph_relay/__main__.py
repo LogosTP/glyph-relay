@@ -59,6 +59,7 @@ def _env_from_args(argv=None):
 async def _serve(mode, env, reaper_interval):
     relay = build_relay(mode, env)
     await relay.start()
+    await relay.manager.revive_held()          # spec §6.1: rebuild held sessions on boot
     reaper = asyncio.create_task(relay.manager.run_reaper(interval=reaper_interval))
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()

@@ -435,3 +435,56 @@ class SessionManager:
         # revocation/purge/explicit-logout should delete a persisted held row.
         for token in list(self._sessions):
             await self.unregister(token, drop_held=False)
+
+    async def revive_held(self, now=None, resolver=None):
+        """Rebuild held sessions from the store on boot (spec §6.1). Returns the count
+        revived. A row that fails decode or the SSRF allowlist is skipped AND dropped."""
+        if self.held_store is None or self.creds_key is None:
+            return 0
+        import json as _json
+        from . import credbox
+        from .targets import is_allowed_target
+        loop = asyncio.get_running_loop()
+        revived = 0
+        for row in self.held_store.all():
+            plaintext = credbox.open(row["creds_blob"], self.creds_key)
+            if plaintext is None:
+                self.held_store.delete(row["session_key"])
+                continue
+            try:
+                creds = _json.loads(plaintext.decode("utf-8"))
+                email = creds["email"]; password = creds["password"]
+                character = creds["character"]
+            except (ValueError, KeyError):
+                self.held_store.delete(row["session_key"])
+                continue
+            target = row["target"]
+            host, port, use_tls, ca_data, connect_host = \
+                self.host, self.port, self.use_tls, None, None
+            if target is not None:
+                pinned = await loop.run_in_executor(
+                    None, lambda t=target: is_allowed_target(
+                        t["host"], t["port"], resolver=resolver,
+                        allowlist=self.target_allowlist, ports=self.target_ports))
+                if pinned is None:
+                    self.held_store.delete(row["session_key"])   # no longer allowed
+                    continue
+                host = target["host"]; port = int(target["port"])
+                use_tls = bool(target["tls"]); ca_data = target.get("ca")
+                connect_host = pinned
+            if self.count_user_sessions() >= self.max_user_sessions:
+                break                       # respect the global cap
+            token = row["session_key"]
+            sess = UserSession(host=host, port=port, email=email, password=password,
+                               character=character, use_tls=use_tls, ca_file=self.ca_file,
+                               ca_data=ca_data, connect_host=connect_host,
+                               history=self.history, tenant_id=row["tenant_id"],
+                               session_key=token, push_notifier=self.push_notifier,
+                               held=True)
+            sess.created_at = row["created_at"]
+            await sess.start()
+            self._sessions[token] = sess
+            self._handles[token] = SessionHandle(sess.hub, sess.submit,
+                                                 close=sess.close, is_bootstrap=False)
+            revived += 1
+        return revived
