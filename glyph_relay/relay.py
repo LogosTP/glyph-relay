@@ -340,10 +340,11 @@ class Relay:
             return
         # Import lazily (same cycle-prevention reason as __init__).
         from .sessions import SessionLimitError
+        hold = bool(data.get("hold", False))   # spec §6.1: default off = today's behaviour
         try:
             token = await self.manager.create_user_session(
                 email, password, character, tenant_id=tenant_id, target=target,
-                connect_host=connect_host, enrollment_id=enrollment_id)
+                connect_host=connect_host, enrollment_id=enrollment_id, hold=hold)
         except SessionLimitError:
             await self._respond(writer, 503, {"error": "session_limit"})
             return
