@@ -369,12 +369,16 @@ class SessionManager:
 
     async def create_user_session(self, email, password, character, *,
                                   tenant_id=None, target=None, connect_host=None,
-                                  enrollment_id=None, hold=False, now=None):
+                                  enrollment_id=None, hold=False, persist=True,
+                                  now=None):
         """Mint a per-user session. ``email``/``password``/``character`` stay the
         first three positional args (self-host call sites unchanged). ``target`` is an
         optional ``{host, port, tls, ca?}`` per-server override (§2.1); ``connect_host``
         is the SSRF-pinned IP (§2.2); ``tenant_id`` tags the session for isolation +
-        per-tenant quota; ``enrollment_id`` binds it for the #140 revocation reaper."""
+        per-tenant quota; ``enrollment_id`` binds it for the #140 revocation reaper.
+        ``persist=False`` opts a held session out of the durable store (spec §4
+        RAM-only hold tier, #4): it keeps the reap-idle exemption but leaves no
+        creds at rest and does not revive after a relay reboot."""
         # Global cap then per-tenant cap, both BEFORE minting (§2.3).
         if self.count_user_sessions() >= self.max_user_sessions:
             raise SessionLimitError()
@@ -408,7 +412,7 @@ class SessionManager:
         # on revocation. Open-mode sessions (no registry) pass None and stay unbound.
         if enrollment_id is not None:
             self._enrollments[token] = enrollment_id
-        if hold:
+        if hold and persist:
             self._persist_held(token, tenant_id, target, email, password, character,
                                sess.created_at)
         return token

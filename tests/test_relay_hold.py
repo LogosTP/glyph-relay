@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: Elastic-2.0
-"""POST /session honours the optional `hold` flag (spec §6.1)."""
+"""POST /session honours the optional `hold` and `persist` flags (spec §4/§6.1)."""
 import json
 import unittest
 
 from glyph_relay.relay import Relay
+
+_NOT_PASSED = object()   # sentinel: the handler must pass persist EXPLICITLY
 
 
 class _FakeManager:
@@ -15,8 +17,9 @@ class _FakeManager:
 
     async def create_user_session(self, email, password, character, *,
                                   tenant_id=None, target=None, connect_host=None,
-                                  enrollment_id=None, hold=False, now=None):
-        self.calls.append({"hold": hold, "target": target})
+                                  enrollment_id=None, hold=False, persist=_NOT_PASSED,
+                                  now=None):
+        self.calls.append({"hold": hold, "persist": persist, "target": target})
         return "tok-123"
 
 
@@ -47,6 +50,18 @@ class TestRelayHold(unittest.IsolatedAsyncioTestCase):
         mgr, cap = await self._create(
             {"email": "e", "password": "p", "character": "c"})
         self.assertFalse(mgr.calls[0]["hold"])
+
+    async def test_persist_false_is_passed(self):
+        mgr, cap = await self._create(
+            {"email": "e", "password": "p", "character": "c",
+             "hold": True, "persist": False})
+        self.assertEqual(cap["status"], 200)
+        self.assertIs(mgr.calls[0]["persist"], False)
+
+    async def test_persist_defaults_true(self):
+        mgr, cap = await self._create(
+            {"email": "e", "password": "p", "character": "c", "hold": True})
+        self.assertIs(mgr.calls[0]["persist"], True)
 
 
 if __name__ == "__main__":
