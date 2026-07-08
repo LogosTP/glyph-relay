@@ -341,10 +341,14 @@ class Relay:
         # Import lazily (same cycle-prevention reason as __init__).
         from .sessions import SessionLimitError
         hold = bool(data.get("hold", False))   # spec §6.1: default off = today's behaviour
+        # spec §4 RAM-only hold tier (#4): persist=False keeps the session held
+        # (app-close survival) but skips the durable store — no creds at rest.
+        persist = bool(data.get("persist", True))
         try:
             token = await self.manager.create_user_session(
                 email, password, character, tenant_id=tenant_id, target=target,
-                connect_host=connect_host, enrollment_id=enrollment_id, hold=hold)
+                connect_host=connect_host, enrollment_id=enrollment_id, hold=hold,
+                persist=persist)
         except SessionLimitError:
             await self._respond(writer, 503, {"error": "session_limit"})
             return

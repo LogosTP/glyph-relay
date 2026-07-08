@@ -68,6 +68,21 @@ class TestHeldPersist(unittest.IsolatedAsyncioTestCase):
         await mgr.create_user_session("e", "p", "c", hold=True)
         self.assertEqual(self.store.all(), [])
 
+    async def test_persist_opt_out_writes_nothing(self):
+        # Spec §4 RAM-only hold tier (#4): held but persist=False -> no creds at rest,
+        # even though the store + key are fully configured.
+        mgr = self._mgr()
+        await mgr.create_user_session("e", "p", "c", hold=True, persist=False)
+        self.assertEqual(self.store.all(), [])
+
+    async def test_persist_opt_out_still_reap_exempt(self):
+        # The RAM-only tier keeps the app-close survival half of hold: the idle
+        # reaper must still skip the session (only relay reboot loses it).
+        mgr = self._mgr()
+        tok = await mgr.create_user_session("e", "p", "c", hold=True, persist=False)
+        await mgr.reap_idle(now=10_000.0)          # idle_ttl=60, last_active=0.0
+        self.assertIsNotNone(mgr.session_for_token(tok))
+
     async def test_unregister_deletes_row(self):
         mgr = self._mgr()
         tok = await mgr.create_user_session("e", "p", "c", hold=True)
