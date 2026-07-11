@@ -18,7 +18,8 @@ from .connection import Connection
 from .hub import Hub
 from .negotiator import Negotiator
 from .structured import structured_events
-from .login import LoginFlow, default_login_steps, HEALTHY_SESSION_SECONDS
+from .login import (LoginFlow, default_login_steps, normalize_character,
+                    HEALTHY_SESSION_SECONDS)
 from .loginbreaker import LoginBreaker
 
 
@@ -51,7 +52,14 @@ class UserSession:
         self.port = port
         self.email = email
         self.password = password
-        self.character = character
+        # Normalize a functionally-empty character ('' / whitespace-only) at
+        # the object boundary too: it covers the non-HTTP entry paths — in
+        # particular held-session revive, which replays pre-#6 blobs sealed
+        # with character '' verbatim. Without this, sess.character stays ''
+        # and GET /sessions surfaces "character": "" while a fresh
+        # characterless mint omits the key. (default_login_steps applies the
+        # same rule when building the steps below.)
+        self.character = normalize_character(character)
         self.use_tls = use_tls
         self.ca_file = ca_file
         self.ca_data = ca_data

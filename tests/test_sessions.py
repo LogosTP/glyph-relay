@@ -81,6 +81,18 @@ class UserSessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(sess.submit("look"), ("disconnected", "not_logged_in"))
         server.close(); await server.wait_closed()
 
+    def test_functionally_empty_character_normalized_at_the_choke_point(self):
+        # UserSession.__init__ is the choke point covering the non-HTTP entry
+        # paths (held-session revive replays pre-#6 blobs sealed with '' — and
+        # a whitespace name is just as empty). Without this, sess.character
+        # stays '' and GET /sessions surfaces "character": "" while a fresh
+        # characterless mint omits the key.
+        for raw in ("", " ", "\t", "\r\n"):
+            sess = UserSession(host="127.0.0.1", port=1, email="e@x.com",
+                               password="pw", character=raw, use_tls=False)
+            self.assertIsNone(sess.character,
+                              "character %r survived normalization" % raw)
+
     async def test_submit_retires_the_optional_confirm_tail(self):
         # Characterless path: the optional secret-confirm step survives a login
         # interstitial under its grace, but the FIRST user command proves the
