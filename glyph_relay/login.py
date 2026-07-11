@@ -21,9 +21,23 @@ HEALTHY_SESSION_SECONDS = 5.0
 # A trailing line "looks like a prompt" if it ends in one of these terminators.
 _PROMPT_END_RE = re.compile(r"[:?>#]\s*$")
 
+# The subset of prompt terminators that read as an in-game COMMAND prompt
+# ('>'/'#', e.g. "HP:100> "), as opposed to a question-shaped login-phase
+# prompt (':'/'?', e.g. "Press ENTER to continue:"). Used by the optional-tail
+# expiry rule: a command-shaped prompt is evidence login is over.
+_COMMAND_PROMPT_END_RE = re.compile(r"[>#]\s*$")
+
 
 def _looks_like_prompt(text):
     return bool(_PROMPT_END_RE.search(text))
+
+
+# How many question-shaped, non-matching prompt boundaries the optional SECRET
+# confirm step survives after the password fires (see LoginFlow._retire_tail_at).
+# Real servers interpose at most a pager + an ANSI/telnet check between the
+# password and a "Confirm password:" re-ask, so 3 is generous while still
+# bounding how long a stale confirm step could re-send the password.
+SECRET_CONFIRM_GRACE_PROMPTS = 3
 
 
 # --- Login state machine -------------------------------------------------
@@ -51,6 +65,22 @@ class LoginStep:
         self.optional = optional
 
 
+def normalize_character(character):
+    """Map a functionally-empty character name ('', whitespace-only) to None.
+
+    '' has meant "none configured" since glyph-client#210, and whitespace-only
+    is just as empty: accepting it would build a live character step that sends
+    a bare space at the menu on the plaintext wire AND arm the confirm_create
+    'yes' auto-answer for that non-name. Shared by the relay's POST /session
+    parse boundary, ``default_login_steps`` and ``UserSession`` so every entry
+    path (HTTP mint, direct construction, held-session revive) agrees on what
+    "no character" means.
+    """
+    if character is not None and character.strip() == "":
+        return None
+    return character
+
+
 def default_login_steps(email, password, character):
     """Build the standard email -> password -> character login sequence.
 
@@ -58,13 +88,12 @@ def default_login_steps(email, password, character):
     configured login (e.g. only ``--character``) still works -- the rest is typed
     manually by whoever is driving.
     """
-    # An empty character means "none configured" (glyph-client#210): it must
-    # never become a live step that sends an empty line at the menu, nor arm
-    # the confirm_create 'yes' auto-answer. The relay also normalizes '' at its
-    # parse boundary; this is defense in depth for direct constructors (e.g. a
-    # held-session blob replayed by revive).
-    if character == "":
-        character = None
+    # A functionally-empty character means "none configured" (glyph-client#210):
+    # it must never become a live step that sends an empty/whitespace line at
+    # the menu, nor arm the confirm_create 'yes' auto-answer. The relay also
+    # normalizes at its parse boundary; this is defense in depth for direct
+    # constructors (e.g. a held-session blob replayed by revive).
+    character = normalize_character(character)
     return [
         LoginStep("login", DEFAULT_LOGIN_PATTERNS["email"], email),
         LoginStep("login", DEFAULT_LOGIN_PATTERNS["password"], password, secret=True),
@@ -99,6 +128,9 @@ class LoginFlow:
         # recent prompt is a password/confirm prompt, where a command must never land.
         self._sent_secret = False
         self._at_credential_prompt = False
+        # Bounded grace for an all-optional tail that still holds a SECRET step
+        # (the characterless path's [confirm]); see _retire_tail_at.
+        self._secret_tail_grace = SECRET_CONFIRM_GRACE_PROMPTS
 
     def feed(self, text, events=None):
         out = []
@@ -138,18 +170,67 @@ class LoginFlow:
                 self._idx += 1
                 continue
             # Every remaining step is optional and this prompt matches none of
-            # them: login has moved past its optional tail, so retire it — an
-            # optional tail step only fires at the immediately-next prompt after
-            # its predecessor. Without this, the trailing confirm_create step
-            # stayed armed for the whole connection and would auto-answer 'yes'
-            # to a create prompt shown at a post-logout character menu
-            # (glyph-client#227), and the optional password-confirm step would
-            # re-send the password to an in-game "confirm password" prompt.
+            # them: login has (usually) moved past its optional tail, so retire
+            # it — see _retire_tail_at for the one carve-out (a secret confirm
+            # step gets a bounded grace during the login phase).
             if all(s.optional for s in self.steps[self._idx:]):
-                self._idx = len(self.steps)
+                if self._retire_tail_at(tail):
+                    self._idx = len(self.steps)
             # The trailing prompt is not the one this step is waiting for; stop.
             break
         return out
+
+    def _retire_tail_at(self, tail):
+        """Should a non-matching prompt retire the all-optional remaining tail?
+
+        A NON-secret tail (the trailing confirm_create step) retires at the
+        FIRST non-matching prompt — the glyph-client#227 rule, unchanged: an
+        optional tail step only fires at the immediately-next prompt after its
+        predecessor, so a stale confirm_create can never auto-answer 'yes' at a
+        post-logout character menu.
+
+        A tail still holding a SECRET step is the characterless path's
+        [confirm] (glyph-client#210: no character step, so after the password
+        EVERY remaining step is optional). Servers commonly interpose a pager
+        ("Press ENTER:"), an ANSI/telnet check, or a bare GA/EOR-marked line
+        between the password and a "Confirm password:" re-ask; retiring at the
+        first such interstitial deadlocked those logins — nothing auto-answered
+        the confirm prompt, and the command gate (which classifies it as a
+        credential prompt over ALL steps, retired included) refused manual
+        input too. So the secret tail survives question-shaped interstitials
+        (':'/'?' terminators, or a prompt event with no terminator) for a
+        bounded grace of SECRET_CONFIRM_GRACE_PROMPTS boundaries, and is
+        retired by whichever comes first:
+          (a) the grace running out,
+          (b) a command-shaped prompt ('>'/'#', e.g. "HP:100> ") — the shape of
+              an in-game prompt, evidence login is over. This keeps the #227
+              guarantee: an in-game "confirm password" prompt never re-sends
+              the login password, because the world prompt preceding it
+              already retired the tail; or
+          (c) the first user command (note_user_command) — the session is
+              definitely in-game.
+        """
+        if not any(s.secret for s in self.steps[self._idx:]):
+            return True
+        if _COMMAND_PROMPT_END_RE.search(tail):
+            return True
+        if self._secret_tail_grace <= 0:
+            return True
+        self._secret_tail_grace -= 1
+        return False
+
+    def note_user_command(self):
+        """A user command is going out: the session is definitely past login.
+
+        Retire any still-armed all-optional tail so the secret-confirm grace
+        (see _retire_tail_at) cannot carry into the game and re-send the login
+        password at an in-game "confirm password" prompt. A pending MANDATORY
+        step keeps the flow armed, exactly as before — a user typing an
+        unrelated command mid-login never cancels the login itself.
+        """
+        if self._idx < len(self.steps) and \
+                all(s.optional for s in self.steps[self._idx:]):
+            self._idx = len(self.steps)
 
     @property
     def done(self):

@@ -18,7 +18,8 @@ from .connection import Connection
 from .hub import Hub
 from .negotiator import Negotiator
 from .structured import structured_events
-from .login import LoginFlow, default_login_steps, HEALTHY_SESSION_SECONDS
+from .login import (LoginFlow, default_login_steps, normalize_character,
+                    HEALTHY_SESSION_SECONDS)
 from .loginbreaker import LoginBreaker
 
 
@@ -51,7 +52,14 @@ class UserSession:
         self.port = port
         self.email = email
         self.password = password
-        self.character = character
+        # Normalize a functionally-empty character ('' / whitespace-only) at
+        # the object boundary too: it covers the non-HTTP entry paths — in
+        # particular held-session revive, which replays pre-#6 blobs sealed
+        # with character '' verbatim. Without this, sess.character stays ''
+        # and GET /sessions surfaces "character": "" while a fresh
+        # characterless mint omits the key. (default_login_steps applies the
+        # same rule when building the steps below.)
+        self.character = normalize_character(character)
         self.use_tls = use_tls
         self.ca_file = ca_file
         self.ca_data = ca_data
@@ -92,6 +100,11 @@ class UserSession:
             return "disconnected"
         if not self._login.password_sent:
             return "not_logged_in"
+        # First user command = the session is definitely past login: retire any
+        # still-armed all-optional login tail (the characterless path's
+        # secret-confirm grace) so an in-game "confirm password" prompt can
+        # never re-send the login password. Idempotent; cheap on every call.
+        self._login.note_user_command()
         self.outbound.put_nowait(("phone", text, text))
         loop = asyncio.get_running_loop()
         self.last_active = loop.time()

@@ -73,6 +73,27 @@ class TestHeldRevive(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(n, 1)
         self.assertIsNone(mgr._sessions["sk-nochar"].character)
 
+    async def test_revive_normalizes_pre_upgrade_empty_character(self):
+        # Pre-#6 relays accepted character '' at POST /session and sealed it
+        # verbatim into the held blob. Reviving such a blob must normalize
+        # '' -> None exactly like a fresh characterless mint, so GET /sessions
+        # never surfaces "character": "" for the same semantic input. Uses the
+        # REAL UserSession (start() stubbed to skip I/O) because the choke
+        # point under test is UserSession.__init__ itself.
+        blob = credbox.seal(json.dumps(
+            {"email": "e", "character": "", "password": "p"}).encode(), self.KEY)
+        self.store.put("sk-emptychar", "t1",
+                       {"host": "mud.example.org", "port": 4000, "tls": True},
+                       blob, 1.0)
+        async def _no_start(self):
+            pass
+        sessions_mod.UserSession = type(
+            "_NoIOUserSession", (self._orig,), {"start": _no_start})
+        mgr = SessionManager(host="h", port=1, held_store=self.store, creds_key=self.KEY)
+        n = await mgr.revive_held(resolver=lambda host: "8.8.8.8")
+        self.assertEqual(n, 1)
+        self.assertIsNone(mgr._sessions["sk-emptychar"].character)
+
     async def test_revive_skips_disallowed_target(self):
         self._seed()
         mgr = SessionManager(host="h", port=1, held_store=self.store, creds_key=self.KEY)

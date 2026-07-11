@@ -81,6 +81,36 @@ class UserSessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(sess.submit("look"), ("disconnected", "not_logged_in"))
         server.close(); await server.wait_closed()
 
+    def test_functionally_empty_character_normalized_at_the_choke_point(self):
+        # UserSession.__init__ is the choke point covering the non-HTTP entry
+        # paths (held-session revive replays pre-#6 blobs sealed with '' — and
+        # a whitespace name is just as empty). Without this, sess.character
+        # stays '' and GET /sessions surfaces "character": "" while a fresh
+        # characterless mint omits the key.
+        for raw in ("", " ", "\t", "\r\n"):
+            sess = UserSession(host="127.0.0.1", port=1, email="e@x.com",
+                               password="pw", character=raw, use_tls=False)
+            self.assertIsNone(sess.character,
+                              "character %r survived normalization" % raw)
+
+    async def test_submit_retires_the_optional_confirm_tail(self):
+        # Characterless path: the optional secret-confirm step survives a login
+        # interstitial under its grace, but the FIRST user command proves the
+        # session is in-game — submit() must retire it so an in-game "confirm
+        # password" prompt can never re-send the login password. No I/O: the
+        # flow is driven directly and submit() only touches the queue.
+        sess = UserSession(host="127.0.0.1", port=1, email="e@x.com",
+                           password="pw", character=None, use_tls=False)
+        sess._connected = True
+        sess.outbound = asyncio.Queue()
+        sess._login.feed("Enter your email: ")
+        sess._login.feed("Password: ")
+        sess._login.feed("Press ENTER to continue: ")
+        self.assertFalse(sess._login.done)   # grace keeps the confirm armed
+        self.assertEqual(sess.submit("look"), "ok")
+        self.assertTrue(sess._login.done)    # first command retires it
+        self.assertEqual(sess._login.feed("\nConfirm password: "), [])
+
     async def test_close_drops_credentials(self):
         server, port = await self._stub()
         sess = UserSession(host="127.0.0.1", port=port, email="e@x.com",
