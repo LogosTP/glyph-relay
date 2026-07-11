@@ -92,6 +92,11 @@ class UserSession:
             return "disconnected"
         if not self._login.password_sent:
             return "not_logged_in"
+        # First user command = the session is definitely past login: retire any
+        # still-armed all-optional login tail (the characterless path's
+        # secret-confirm grace) so an in-game "confirm password" prompt can
+        # never re-send the login password. Idempotent; cheap on every call.
+        self._login.note_user_command()
         self.outbound.put_nowait(("phone", text, text))
         loop = asyncio.get_running_loop()
         self.last_active = loop.time()

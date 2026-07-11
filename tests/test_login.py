@@ -109,3 +109,87 @@ class ConfirmCreateExpiryTest(unittest.TestCase):
         self.assertFalse(flow.done)
         self.assertEqual(flow.feed("Character: "),
                          [("login", "Tester", "Tester")])
+
+
+class CharacterlessConfirmGraceTest(unittest.TestCase):
+    """On a characterless mint the tail after the password is ALL-optional
+    ([confirm]), so the #227 expiry rule retired the secret confirm step at the
+    FIRST prompt-shaped interstitial after the password (a pager "Press ENTER:",
+    an ANSI check, a GA/EOR-marked line). A server that then asked
+    "Confirm password:" got no auto-answer, ``done`` went True, and the command
+    gate (which classifies that prompt as a credential prompt over ALL steps,
+    retired included) refused manual input too — the login deadlocked.
+
+    The fix: the secret confirm survives a bounded number of question-shaped
+    interstitials during the login phase, retires immediately at a
+    command-shaped ('>'/'#') prompt (in-game evidence — the #227 protection),
+    and is force-retired by the first user command."""
+
+    def _past_password(self):
+        flow = LoginFlow(default_login_steps("e@x.com", "pw", None))
+        self.assertEqual(flow.feed("Enter your email: "),
+                         [("login", "e@x.com", "e@x.com")])
+        self.assertEqual(flow.feed("Password: "), [("login", "pw", "********")])
+        return flow
+
+    def test_confirm_survives_a_pager_interstitial(self):
+        # The deadlock scenario: password -> pager -> "Confirm password:".
+        flow = self._past_password()
+        self.assertEqual(flow.feed("Press ENTER to continue: "), [])
+        self.assertFalse(flow.done)
+        self.assertEqual(flow.feed("Confirm password: "),
+                         [("login", "pw", "********")])
+
+    def test_confirm_survives_an_ansi_check_and_a_ga_marked_line(self):
+        # Two interstitials back to back: a '?'-terminated ANSI check, then a
+        # bare GA/EOR-marked line (prompt event, no terminator).
+        flow = self._past_password()
+        self.assertEqual(flow.feed("Do you want ANSI colors? "), [])
+        self.assertFalse(flow.done)
+        self.assertEqual(flow.feed("\nMOTD line", events=[("prompt", b"")]), [])
+        self.assertFalse(flow.done)
+        self.assertEqual(flow.feed("\nConfirm password: "),
+                         [("login", "pw", "********")])
+
+    def test_confirm_grace_is_bounded(self):
+        # The grace is not open-ended: the step survives 3 question-shaped
+        # interstitials and the 4th retires it — after that a (now in-game)
+        # "confirm password" prompt gets no re-send, exactly like #227.
+        flow = self._past_password()
+        for _ in range(3):
+            self.assertEqual(flow.feed("\nPress ENTER to continue: "), [])
+        self.assertFalse(flow.done)
+        self.assertEqual(flow.feed("\nPress ENTER to continue: "), [])
+        self.assertTrue(flow.done)
+        self.assertEqual(flow.feed("\nConfirm password: "), [])
+
+    def test_confirm_retires_at_a_command_shaped_prompt(self):
+        # A '>'-terminated tail is an in-game command prompt: login is over, so
+        # the tail retires immediately (no grace) — the #227 guarantee that an
+        # in-game "confirm password" prompt never re-sends the login password.
+        flow = self._past_password()
+        self.assertEqual(flow.feed("You stand in a field.\nHP:100> "), [])
+        self.assertTrue(flow.done)
+        self.assertEqual(flow.feed("\nConfirm password: "), [])
+
+    def test_first_user_command_force_retires_the_confirm(self):
+        # Once the user has typed a command the session is definitely in-game:
+        # the grace must not carry the confirm step any further.
+        flow = self._past_password()
+        self.assertEqual(flow.feed("Press ENTER to continue: "), [])
+        self.assertFalse(flow.done)
+        flow.note_user_command()
+        self.assertTrue(flow.done)
+        self.assertEqual(flow.feed("\nConfirm password: "), [])
+
+    def test_user_command_does_not_retire_a_pending_mandatory_step(self):
+        # note_user_command only retires an ALL-optional tail: a pending
+        # mandatory step (character) stays armed, as when a user types an
+        # unrelated command mid-login.
+        flow = LoginFlow(default_login_steps("e@x.com", "pw", "Tester"))
+        flow.feed("Enter your email: ")
+        flow.feed("Password: ")
+        flow.note_user_command()
+        self.assertFalse(flow.done)
+        self.assertEqual(flow.feed("Character: "),
+                         [("login", "Tester", "Tester")])
