@@ -31,6 +31,24 @@ class EmptyCharacterTest(unittest.TestCase):
         # The command gate still opens (password went out; menu is non-secret).
         self.assertTrue(flow.password_sent)
 
+    def test_whitespace_character_treated_exactly_like_none(self):
+        # Whitespace-only (' ', '\t', '\r\n') is functionally empty: without
+        # normalization it builds a live character step that sends a bare
+        # space at the menu on the plaintext wire AND arms the confirm_create
+        # 'yes' auto-answer. Same defense-in-depth boundary as ''.
+        for ws in (" ", "\t", "\r\n"):
+            flow = LoginFlow(default_login_steps("e@x.com", "pw", ws))
+            self.assertEqual(flow.feed("Enter your email: "),
+                             [("login", "e@x.com", "e@x.com")])
+            self.assertEqual(flow.feed("Password: "),
+                             [("login", "pw", "********")])
+            # At the character menu: nothing is sent (no bare whitespace line).
+            self.assertEqual(flow.feed("\nCharacter: "), [],
+                             "character %r built a live step" % ws)
+            # A create prompt is never auto-answered for a whitespace non-name.
+            self.assertEqual(flow.feed("\nCreate  ? (yes/no): "), [],
+                             "character %r armed confirm_create" % ws)
+
     def test_none_character_unchanged(self):
         flow = LoginFlow(default_login_steps("e@x.com", "pw", None))
         self.assertEqual(flow.feed("Enter your email: "),

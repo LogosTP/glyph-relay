@@ -292,6 +292,21 @@ class RelayMultiSessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(rows), 1)
         self.assertNotIn("character", rows[0])
 
+    async def test_post_session_whitespace_character_treated_as_absent(self):
+        # Whitespace-only is functionally empty and must normalize exactly like
+        # '': otherwise it builds a LIVE character step that sends a bare space
+        # at the menu on the plaintext wire AND arms the confirm_create 'yes'
+        # auto-answer for that non-name.
+        import json
+        for payload in ('{"email":"a@x.com","password":"pw","character":" "}',
+                        '{"email":"a@x.com","password":"pw","character":"\\t"}',
+                        '{"email":"a@x.com","password":"pw","character":"\\r\\n"}'):
+            resp = await self._post("/session", payload)
+            self.assertIn(b"200", resp)
+            tok = json.loads(resp.split(b"\r\n\r\n", 1)[1])["token"]
+            self.assertIsNone(self.mgr.session_for_token(tok).character,
+                              "payload %r leaked a whitespace character" % payload)
+
     async def test_post_session_non_string_character_still_400(self):
         # Pin: optional does not mean anything-goes — a present non-string
         # character is still a 400 body error.

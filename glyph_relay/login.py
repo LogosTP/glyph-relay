@@ -65,6 +65,22 @@ class LoginStep:
         self.optional = optional
 
 
+def normalize_character(character):
+    """Map a functionally-empty character name ('', whitespace-only) to None.
+
+    '' has meant "none configured" since glyph-client#210, and whitespace-only
+    is just as empty: accepting it would build a live character step that sends
+    a bare space at the menu on the plaintext wire AND arm the confirm_create
+    'yes' auto-answer for that non-name. Shared by the relay's POST /session
+    parse boundary, ``default_login_steps`` and ``UserSession`` so every entry
+    path (HTTP mint, direct construction, held-session revive) agrees on what
+    "no character" means.
+    """
+    if character is not None and character.strip() == "":
+        return None
+    return character
+
+
 def default_login_steps(email, password, character):
     """Build the standard email -> password -> character login sequence.
 
@@ -72,13 +88,12 @@ def default_login_steps(email, password, character):
     configured login (e.g. only ``--character``) still works -- the rest is typed
     manually by whoever is driving.
     """
-    # An empty character means "none configured" (glyph-client#210): it must
-    # never become a live step that sends an empty line at the menu, nor arm
-    # the confirm_create 'yes' auto-answer. The relay also normalizes '' at its
-    # parse boundary; this is defense in depth for direct constructors (e.g. a
-    # held-session blob replayed by revive).
-    if character == "":
-        character = None
+    # A functionally-empty character means "none configured" (glyph-client#210):
+    # it must never become a live step that sends an empty/whitespace line at
+    # the menu, nor arm the confirm_create 'yes' auto-answer. The relay also
+    # normalizes at its parse boundary; this is defense in depth for direct
+    # constructors (e.g. a held-session blob replayed by revive).
+    character = normalize_character(character)
     return [
         LoginStep("login", DEFAULT_LOGIN_PATTERNS["email"], email),
         LoginStep("login", DEFAULT_LOGIN_PATTERNS["password"], password, secret=True),

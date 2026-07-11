@@ -12,6 +12,7 @@ import time
 from collections import deque
 
 from .hub import format_sse_event
+from .login import normalize_character
 
 
 def parse_http_request(raw):
@@ -307,16 +308,16 @@ class Relay:
             password = data["password"]
             # "character" is optional (glyph-client#210): absent (or null) means
             # no login character step — whoever drives the session types one.
-            # '' is normalized to None right here at the parse boundary so an
-            # empty string can never build a live login step (an empty line at
-            # the menu) nor arm the confirm_create 'yes' auto-answer.
+            # A functionally-empty value ('' or whitespace-only) is normalized
+            # to None right here at the parse boundary so it can never build a
+            # live login step (an empty/whitespace line sent at the menu on the
+            # plaintext wire) nor arm the confirm_create 'yes' auto-answer.
             character = data.get("character")
             if not (isinstance(email, str) and isinstance(password, str)):
                 raise ValueError
             if character is not None and not isinstance(character, str):
                 raise ValueError
-            if character == "":
-                character = None
+            character = normalize_character(character)
         except (ValueError, KeyError, TypeError, UnicodeDecodeError):
             await self._respond(writer, 400, {"error": "bad_request"})
             return
