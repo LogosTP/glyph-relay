@@ -58,6 +58,20 @@ class TestHeldPersist(unittest.IsolatedAsyncioTestCase):
         creds = json.loads(credbox.open(rows[0]["creds_blob"], self.KEY))
         self.assertEqual(creds, {"email": "e@x", "character": "Zed", "password": "pw-secret"})
 
+    async def test_held_create_seals_character_none_for_characterless_session(self):
+        # glyph-client#210: a character-less mint must survive the persist path —
+        # the sealed blob carries character: null, never a fabricated string.
+        mgr = self._mgr()
+        tok = await mgr.create_user_session(
+            "e@x", "pw-secret", None, tenant_id="t1",
+            target={"host": "m", "port": 4000, "tls": True}, hold=True)
+        rows = self.store.all()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["session_key"], tok)
+        creds = json.loads(credbox.open(rows[0]["creds_blob"], self.KEY))
+        self.assertEqual(creds,
+                         {"email": "e@x", "character": None, "password": "pw-secret"})
+
     async def test_non_held_writes_nothing(self):
         mgr = self._mgr()
         await mgr.create_user_session("e", "p", "c", hold=False)

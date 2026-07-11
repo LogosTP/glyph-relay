@@ -69,6 +69,18 @@ class RelayServerTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(b"200 OK", resp)
         self.assertIn(b'"ok"', resp)
 
+    async def test_health_reports_feature_list(self):
+        # Capability surface (glyph-client#166 / glyph-client#210): clients probe
+        # GET /health to learn which wire fields the deployed relay understands.
+        # The list is order-stable so its serialized form is deterministic.
+        import json
+        resp = await _raw_request(self.port, b"GET /health HTTP/1.1\r\nHost: h\r\n\r\n")
+        body = json.loads(resp.split(b"\r\n\r\n", 1)[1])
+        # A legacy health consumer that only checks "ok" is unaffected.
+        self.assertIs(body["ok"], True)
+        self.assertEqual(body["features"],
+                         ["hold", "persist", "optional-character"])
+
     async def test_command_requires_token(self):
         body = b'{"text":"say hi"}'
         req = (b"POST /command HTTP/1.1\r\nHost: h\r\nContent-Length: "
@@ -254,6 +266,38 @@ class RelayMultiSessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(b"200", resp)
         self.assertIn(b'"token"', resp)
         self.assertNotIn(b"pw", resp.split(b"\r\n\r\n", 1)[0])  # token line only; no creds echoed
+
+    async def test_post_session_without_character_mints_token(self):
+        # glyph-client#210 tolerance: an ABSENT "character" key is accepted and
+        # means "no login character step" — whoever drives picks one manually.
+        import json
+        resp = await self._post("/session", '{"email":"a@x.com","password":"pw"}')
+        self.assertIn(b"200", resp)
+        tok = json.loads(resp.split(b"\r\n\r\n", 1)[1])["token"]
+        self.assertIsNone(self.mgr.session_for_token(tok).character)
+
+    async def test_post_session_empty_character_treated_as_absent(self):
+        # '' is normalized to None at the parse boundary: it must never build a
+        # live login step (an empty line sent at the character menu) nor arm the
+        # confirm_create 'yes' auto-answer.
+        import json
+        resp = await self._post(
+            "/session", '{"email":"a@x.com","password":"pw","character":""}')
+        self.assertIn(b"200", resp)
+        tok = json.loads(resp.split(b"\r\n\r\n", 1)[1])["token"]
+        self.assertIsNone(self.mgr.session_for_token(tok).character)
+        # The GET /sessions row omits the key entirely for a character-less session.
+        rows = [r for r in self.mgr.list_tenant_sessions("self")
+                if r["sessionKey"] == tok]
+        self.assertEqual(len(rows), 1)
+        self.assertNotIn("character", rows[0])
+
+    async def test_post_session_non_string_character_still_400(self):
+        # Pin: optional does not mean anything-goes — a present non-string
+        # character is still a 400 body error.
+        resp = await self._post(
+            "/session", '{"email":"a@x.com","password":"pw","character":7}')
+        self.assertIn(b"400", resp)
 
     async def test_unknown_token_is_401_on_command(self):
         body = b'{"text":"look"}'

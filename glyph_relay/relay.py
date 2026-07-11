@@ -172,7 +172,15 @@ class Relay:
 
         # Open routes (no authentication required).
         if method == "GET" and route == "/health":
-            await self._respond(writer, 200, {"ok": True})
+            # Capability surface (glyph-client#166 / glyph-client#210): clients
+            # probe this before minting to learn which POST /session fields the
+            # deployed relay understands, falling back to legacy wire behaviour
+            # when the list is absent. Order-stable; append-only. Readers that
+            # only check "ok" are unaffected.
+            await self._respond(writer, 200, {
+                "ok": True,
+                "features": ["hold", "persist", "optional-character"],
+            })
             return
         if method == "POST" and route == "/session":
             await self._serve_create_session(reader, writer, headers)
@@ -297,10 +305,18 @@ class Relay:
                 raise ValueError
             email = data["email"]
             password = data["password"]
-            character = data["character"]
-            if not (isinstance(email, str) and isinstance(password, str)
-                    and isinstance(character, str)):
+            # "character" is optional (glyph-client#210): absent (or null) means
+            # no login character step — whoever drives the session types one.
+            # '' is normalized to None right here at the parse boundary so an
+            # empty string can never build a live login step (an empty line at
+            # the menu) nor arm the confirm_create 'yes' auto-answer.
+            character = data.get("character")
+            if not (isinstance(email, str) and isinstance(password, str)):
                 raise ValueError
+            if character is not None and not isinstance(character, str):
+                raise ValueError
+            if character == "":
+                character = None
         except (ValueError, KeyError, TypeError, UnicodeDecodeError):
             await self._respond(writer, 400, {"error": "bad_request"})
             return

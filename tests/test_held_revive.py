@@ -60,6 +60,19 @@ class TestHeldRevive(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sess.connect_host, "8.8.8.8")  # pinned IP
         self.assertTrue(sess.held)
 
+    async def test_revive_rebuilds_characterless_session(self):
+        # glyph-client#210: a blob sealed with character: null revives with
+        # character None (no login character step is rebuilt).
+        blob = credbox.seal(json.dumps(
+            {"email": "e", "character": None, "password": "p"}).encode(), self.KEY)
+        self.store.put("sk-nochar", "t1",
+                       {"host": "mud.example.org", "port": 4000, "tls": True},
+                       blob, 1.0)
+        mgr = SessionManager(host="h", port=1, held_store=self.store, creds_key=self.KEY)
+        n = await mgr.revive_held(resolver=lambda host: "8.8.8.8")
+        self.assertEqual(n, 1)
+        self.assertIsNone(mgr._sessions["sk-nochar"].character)
+
     async def test_revive_skips_disallowed_target(self):
         self._seed()
         mgr = SessionManager(host="h", port=1, held_store=self.store, creds_key=self.KEY)

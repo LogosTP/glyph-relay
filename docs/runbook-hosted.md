@@ -48,9 +48,11 @@ encrypted volume (FileVault / LUKS / cloud volume encryption). See
 
 ## Operational endpoints
 
-- `GET /health` — liveness (no auth).
+- `GET /health` — liveness + capability list (no auth):
+  `{"ok": true, "features": ["hold", "persist", "optional-character"]}`.
 - `POST /session` — mint a session; `X-Relay-Enroll: <broker-token>`; optional
-  per-server `target`.
+  per-server `target`; optional `character` (absent/empty = no login
+  character step).
 - `GET /sessions` — the caller's own live sessions (#141 re-attach).
 - `POST /sessions/{sessionKey}/ingest` — slot a device history window into the stream.
 - `POST /admin/revoke {tenant_id}` — denylist + reap a tenant (private path only).
@@ -146,7 +148,7 @@ secret:
 
 ```sh
 # Relay reachable + healthy:
-curl -fsS https://relay.<domain>/health                      # -> {"ok": true}
+curl -fsS https://relay.<domain>/health                      # -> {"ok": true, "features": [...]}
 ss -ltnp 'sport = :8765'                                      # bound 127.0.0.1 only
 
 # Notify-secret byte-match WITHOUT knowing the secret (run on this host): a WRONG secret must
