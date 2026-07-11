@@ -58,6 +58,13 @@ def default_login_steps(email, password, character):
     configured login (e.g. only ``--character``) still works -- the rest is typed
     manually by whoever is driving.
     """
+    # An empty character means "none configured" (glyph-client#210): it must
+    # never become a live step that sends an empty line at the menu, nor arm
+    # the confirm_create 'yes' auto-answer. The relay also normalizes '' at its
+    # parse boundary; this is defense in depth for direct constructors (e.g. a
+    # held-session blob replayed by revive).
+    if character == "":
+        character = None
     return [
         LoginStep("login", DEFAULT_LOGIN_PATTERNS["email"], email),
         LoginStep("login", DEFAULT_LOGIN_PATTERNS["password"], password, secret=True),
@@ -130,6 +137,16 @@ class LoginFlow:
                     for j in range(self._idx + 1, len(self.steps))):
                 self._idx += 1
                 continue
+            # Every remaining step is optional and this prompt matches none of
+            # them: login has moved past its optional tail, so retire it — an
+            # optional tail step only fires at the immediately-next prompt after
+            # its predecessor. Without this, the trailing confirm_create step
+            # stayed armed for the whole connection and would auto-answer 'yes'
+            # to a create prompt shown at a post-logout character menu
+            # (glyph-client#227), and the optional password-confirm step would
+            # re-send the password to an in-game "confirm password" prompt.
+            if all(s.optional for s in self.steps[self._idx:]):
+                self._idx = len(self.steps)
             # The trailing prompt is not the one this step is waiting for; stop.
             break
         return out

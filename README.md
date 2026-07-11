@@ -29,7 +29,7 @@ relay = build_relay("selfhost", {"GLYPH_ENROLL_SECRET": "..."})   # or "hosted"
 
 | Method | Route                              | Auth                | Notes |
 |--------|------------------------------------|---------------------|-------|
-| GET    | `/health`                          | none                | liveness |
+| GET    | `/health`                          | none                | liveness + capability list (`features`) |
 | POST   | `/session`                         | enroll/broker       | mint a session token; optional `target` |
 | GET    | `/sessions`                        | bearer or enroll    | the caller's own live sessions (tenant-scoped) |
 | GET    | `/events`                          | bearer              | SSE stream (backlog then live) |
